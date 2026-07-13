@@ -1,15 +1,29 @@
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 
 from app.dashboard.schemas import DashboardSummary
-from app.models import DebtSnapshotFact
+from app.models import DebtSnapshotFact, ImportBatch
 
 
 ZERO = Decimal("0.00")
 PERCENT = Decimal("0.01")
+
+
+class SnapshotNotFoundError(LookupError):
+    pass
+
+
+def _money(value: object) -> Decimal:
+    return Decimal(value or 0).quantize(PERCENT)
+
+
+def _ratio(overdue: Decimal, total: Decimal) -> Decimal:
+    if not total:
+        return ZERO
+    return (overdue * Decimal("100") / total).quantize(PERCENT, rounding=ROUND_HALF_UP)
 
 
 def status_for_ratio(value: Decimal) -> str:
@@ -20,55 +34,93 @@ def status_for_ratio(value: Decimal) -> str:
     return "critical"
 
 
-def _sum_for_period(
+def _batch_filter(include_synthetic: bool):
+    return () if include_synthetic else (ImportBatch.is_synthetic.is_(False),)
+
+
+def require_snapshot(
+    session: Session,
+    snapshot_date: date,
+    include_synthetic: bool = True,
+) -> None:
+    exists = session.scalar(
+        select(ImportBatch.id)
+        .where(
+            ImportBatch.snapshot_date == snapshot_date,
+            *_batch_filter(include_synthetic),
+        )
+        .limit(1)
+    )
+    if exists is None:
+        mode = "real" if not include_synthetic else "available"
+        raise SnapshotNotFoundError(f"No {mode} snapshot for {snapshot_date.isoformat()}")
+
+
+def _aggregate_for_period(
     session: Session,
     snapshot_date: date,
     department: str | None,
+    include_synthetic: bool,
 ) -> tuple[Decimal, Decimal, Decimal, Decimal]:
-    filters = [DebtSnapshotFact.snapshot_date == snapshot_date]
+    conditions = [DebtSnapshotFact.snapshot_date == snapshot_date]
     if department:
-        filters.append(DebtSnapshotFact.department == department)
+        conditions.append(DebtSnapshotFact.department == department)
 
-    def amount(column, *extra_filters) -> Decimal:
-        value = session.scalar(
-            select(func.coalesce(func.sum(column), 0)).where(*filters, *extra_filters)
+    due_1_5 = case(
+        (
+            (
+                (DebtSnapshotFact.planned_due_date > snapshot_date)
+                & (DebtSnapshotFact.planned_due_date <= snapshot_date + timedelta(days=5))
+            ),
+            DebtSnapshotFact.debt_total,
+        ),
+        else_=0,
+    )
+    forecast_7 = case(
+        (
+            (
+                (DebtSnapshotFact.planned_due_date > snapshot_date)
+                & (DebtSnapshotFact.planned_due_date <= snapshot_date + timedelta(days=7))
+            ),
+            DebtSnapshotFact.debt_total,
+        ),
+        else_=0,
+    )
+    row = session.execute(
+        select(
+            func.coalesce(func.sum(DebtSnapshotFact.debt_total), 0),
+            func.coalesce(func.sum(DebtSnapshotFact.overdue_amount), 0),
+            func.coalesce(func.sum(due_1_5), 0),
+            func.coalesce(func.sum(forecast_7), 0),
         )
-        return Decimal(value or 0).quantize(PERCENT)
-
-    total_debt = amount(DebtSnapshotFact.debt_total)
-    overdue = amount(DebtSnapshotFact.overdue_amount)
-    due_1_5_days = amount(
-        DebtSnapshotFact.debt_total,
-        DebtSnapshotFact.planned_due_date > snapshot_date,
-        DebtSnapshotFact.planned_due_date <= snapshot_date + timedelta(days=5),
-    )
-    forecast_7_days = amount(
-        DebtSnapshotFact.debt_total,
-        DebtSnapshotFact.planned_due_date > snapshot_date,
-        DebtSnapshotFact.planned_due_date <= snapshot_date + timedelta(days=7),
-    )
-    return total_debt, overdue, due_1_5_days, forecast_7_days
+        .select_from(DebtSnapshotFact)
+        .join(ImportBatch)
+        .where(*conditions, *_batch_filter(include_synthetic))
+    ).one()
+    return tuple(_money(value) for value in row)  # type: ignore[return-value]
 
 
-def get_dashboard_summary(session: Session, snapshot_date: date, department: str | None) -> DashboardSummary:
-    total_debt, overdue, due_1_5_days, forecast_7_days = _sum_for_period(
-        session, snapshot_date, department
+def get_dashboard_summary(
+    session: Session,
+    snapshot_date: date,
+    department: str | None,
+    include_synthetic: bool = True,
+) -> DashboardSummary:
+    total_debt, overdue, due_1_5_days, forecast_7_days = _aggregate_for_period(
+        session, snapshot_date, department, include_synthetic
     )
     previous_snapshot_date = session.scalar(
-        select(func.max(DebtSnapshotFact.snapshot_date)).where(
-            DebtSnapshotFact.snapshot_date < snapshot_date
+        select(func.max(ImportBatch.snapshot_date)).where(
+            ImportBatch.snapshot_date < snapshot_date,
+            *_batch_filter(include_synthetic),
         )
     )
 
-    previous: tuple[Decimal, Decimal, Decimal, Decimal] | None = None
+    previous = None
     if previous_snapshot_date is not None:
-        previous = _sum_for_period(session, previous_snapshot_date, department)
-
-    overdue_share_pct = ZERO
-    if total_debt:
-        overdue_share_pct = (
-            overdue * Decimal("100") / total_debt
-        ).quantize(PERCENT, rounding=ROUND_HALF_UP)
+        previous = _aggregate_for_period(
+            session, previous_snapshot_date, department, include_synthetic
+        )
 
     def delta(index: int, current: Decimal) -> Decimal | None:
         if previous is None:
@@ -80,7 +132,7 @@ def get_dashboard_summary(session: Session, snapshot_date: date, department: str
         previous_snapshot_date=previous_snapshot_date,
         total_debt=total_debt,
         overdue=overdue,
-        overdue_share_pct=overdue_share_pct,
+        overdue_share_pct=_ratio(overdue, total_debt),
         due_1_5_days=due_1_5_days,
         forecast_7_days=forecast_7_days,
         total_debt_delta=delta(0, total_debt),
@@ -90,12 +142,28 @@ def get_dashboard_summary(session: Session, snapshot_date: date, department: str
     )
 
 
-def get_available_dates(session: Session) -> list[date]:
+def get_date_options(session: Session) -> list[dict]:
+    rows = session.execute(
+        select(ImportBatch.snapshot_date, ImportBatch.is_synthetic)
+        .distinct()
+        .order_by(ImportBatch.snapshot_date)
+    )
+    flags: dict[date, list[bool]] = {}
+    for snapshot_date, is_synthetic in rows:
+        flags.setdefault(snapshot_date, []).append(is_synthetic)
+    return [
+        {"date": snapshot_date, "is_synthetic": all(values)}
+        for snapshot_date, values in flags.items()
+    ]
+
+
+def get_available_dates(session: Session, include_synthetic: bool = True) -> list[date]:
     return list(
         session.scalars(
-            select(DebtSnapshotFact.snapshot_date)
+            select(ImportBatch.snapshot_date)
+            .where(*_batch_filter(include_synthetic))
             .distinct()
-            .order_by(DebtSnapshotFact.snapshot_date)
+            .order_by(ImportBatch.snapshot_date)
         )
     )
 
@@ -110,39 +178,100 @@ def get_departments(session: Session) -> list[str]:
     )
 
 
-def get_timeseries(session: Session, through_date: date, department: str | None) -> list[dict]:
-    rows: list[dict] = []
-    for item_date in get_available_dates(session):
-        if item_date > through_date:
-            continue
-        summary = get_dashboard_summary(session, item_date, department)
-        rows.append(
+def get_timeseries(
+    session: Session,
+    through_date: date,
+    department: str | None,
+    include_synthetic: bool = True,
+) -> list[dict]:
+    conditions = [DebtSnapshotFact.snapshot_date <= through_date]
+    if department:
+        conditions.append(DebtSnapshotFact.department == department)
+    rows = session.execute(
+        select(
+            DebtSnapshotFact.snapshot_date,
+            func.sum(DebtSnapshotFact.debt_total).label("total_debt"),
+            func.sum(DebtSnapshotFact.overdue_amount).label("overdue"),
+        )
+        .select_from(DebtSnapshotFact)
+        .join(ImportBatch)
+        .where(*conditions, *_batch_filter(include_synthetic))
+        .group_by(DebtSnapshotFact.snapshot_date)
+        .order_by(DebtSnapshotFact.snapshot_date)
+    )
+    result: list[dict] = []
+    for row in rows:
+        total = _money(row.total_debt)
+        overdue = _money(row.overdue)
+        result.append(
             {
-                "date": item_date,
-                "totalDebt": summary.total_debt,
-                "overdue": summary.overdue,
-                "overdueSharePct": summary.overdue_share_pct,
+                "date": row.snapshot_date,
+                "total_debt": total,
+                "overdue": overdue,
+                "overdue_share_pct": _ratio(overdue, total),
             }
         )
-    return rows
+    return result
 
 
-def get_department_breakdown(session: Session, snapshot_date: date) -> list[dict]:
-    rows: list[dict] = []
-    for department in get_departments(session):
-        summary = get_dashboard_summary(session, snapshot_date, department)
-        rows.append(
+def get_department_breakdown(
+    session: Session,
+    snapshot_date: date,
+    include_synthetic: bool = True,
+) -> list[dict]:
+    due_1_5 = case(
+        (
+            (
+                (DebtSnapshotFact.planned_due_date > snapshot_date)
+                & (DebtSnapshotFact.planned_due_date <= snapshot_date + timedelta(days=5))
+            ),
+            DebtSnapshotFact.debt_total,
+        ),
+        else_=0,
+    )
+    forecast_7 = case(
+        (
+            (
+                (DebtSnapshotFact.planned_due_date > snapshot_date)
+                & (DebtSnapshotFact.planned_due_date <= snapshot_date + timedelta(days=7))
+            ),
+            DebtSnapshotFact.debt_total,
+        ),
+        else_=0,
+    )
+    rows = session.execute(
+        select(
+            DebtSnapshotFact.department,
+            func.sum(DebtSnapshotFact.debt_total).label("total_debt"),
+            func.sum(DebtSnapshotFact.overdue_amount).label("overdue"),
+            func.sum(due_1_5).label("due_1_5_days"),
+            func.sum(forecast_7).label("forecast_7_days"),
+        )
+        .select_from(DebtSnapshotFact)
+        .join(ImportBatch)
+        .where(
+            DebtSnapshotFact.snapshot_date == snapshot_date,
+            *_batch_filter(include_synthetic),
+        )
+        .group_by(DebtSnapshotFact.department)
+    )
+    result = []
+    for row in rows:
+        total = _money(row.total_debt)
+        overdue = _money(row.overdue)
+        ratio = _ratio(overdue, total)
+        result.append(
             {
-                "department": department,
-                "totalDebt": summary.total_debt,
-                "overdue": summary.overdue,
-                "overdueSharePct": summary.overdue_share_pct,
-                "due1To5Days": summary.due_1_5_days,
-                "forecast7Days": summary.forecast_7_days,
-                "status": status_for_ratio(summary.overdue_share_pct),
+                "department": row.department,
+                "total_debt": total,
+                "overdue": overdue,
+                "overdue_share_pct": ratio,
+                "due_1_to_5_days": _money(row.due_1_5_days),
+                "forecast_7_days": _money(row.forecast_7_days),
+                "status": status_for_ratio(ratio),
             }
         )
-    return sorted(rows, key=lambda row: row["overdue"], reverse=True)
+    return sorted(result, key=lambda item: item["overdue"], reverse=True)
 
 
 def get_top_rows(
@@ -151,48 +280,42 @@ def get_top_rows(
     department: str | None,
     metric: str,
     limit: int,
+    include_synthetic: bool = True,
 ) -> list[dict]:
-    filters = [DebtSnapshotFact.snapshot_date == snapshot_date]
+    conditions = [
+        DebtSnapshotFact.snapshot_date == snapshot_date,
+        DebtSnapshotFact.overdue_amount > 0,
+    ]
     if department:
-        filters.append(DebtSnapshotFact.department == department)
+        conditions.append(DebtSnapshotFact.department == department)
 
-    if metric == "amount":
-        query = (
-            select(
-                DebtSnapshotFact.counterparty,
-                func.sum(DebtSnapshotFact.debt_total).label("total_debt"),
-                func.sum(DebtSnapshotFact.overdue_amount).label("overdue"),
-                func.max(DebtSnapshotFact.days_overdue).label("days_overdue"),
-            )
-            .where(*filters, DebtSnapshotFact.overdue_amount > 0)
-            .group_by(DebtSnapshotFact.counterparty)
-            .order_by(desc("overdue"), DebtSnapshotFact.counterparty)
-            .limit(limit)
+    overdue_sum = func.sum(DebtSnapshotFact.overdue_amount).label("overdue_amount")
+    max_days = func.max(DebtSnapshotFact.days_overdue).label("days_overdue")
+    ordering = (
+        (desc("overdue_amount"), desc("days_overdue"))
+        if metric == "amount"
+        else (desc("days_overdue"), desc("overdue_amount"))
+    )
+    rows = session.execute(
+        select(
+            DebtSnapshotFact.department,
+            DebtSnapshotFact.counterparty,
+            overdue_sum,
+            max_days,
         )
-        return [
-            {
-                "name": row.counterparty,
-                "document": None,
-                "totalDebt": Decimal(row.total_debt).quantize(PERCENT),
-                "overdue": Decimal(row.overdue).quantize(PERCENT),
-                "daysOverdue": row.days_overdue,
-            }
-            for row in session.execute(query)
-        ]
-
-    query = (
-        select(DebtSnapshotFact)
-        .where(*filters, DebtSnapshotFact.days_overdue.is_not(None))
-        .order_by(DebtSnapshotFact.days_overdue.desc())
+        .select_from(DebtSnapshotFact)
+        .join(ImportBatch)
+        .where(*conditions, *_batch_filter(include_synthetic))
+        .group_by(DebtSnapshotFact.department, DebtSnapshotFact.counterparty)
+        .order_by(*ordering, DebtSnapshotFact.counterparty)
         .limit(limit)
     )
     return [
         {
-            "name": fact.counterparty,
-            "document": fact.document_number,
-            "totalDebt": Decimal(fact.debt_total).quantize(PERCENT),
-            "overdue": Decimal(fact.overdue_amount).quantize(PERCENT),
-            "daysOverdue": fact.days_overdue,
+            "department": row.department,
+            "counterparty": row.counterparty,
+            "overdue_amount": _money(row.overdue_amount),
+            "days_overdue": int(row.days_overdue or 0),
         }
-        for fact in session.scalars(query)
+        for row in rows
     ]

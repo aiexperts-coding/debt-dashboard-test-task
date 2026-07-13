@@ -9,6 +9,7 @@ from app.models import DebtSnapshotFact, ImportBatch
 
 
 CENT = Decimal("0.01")
+DEMO_VERSION = "demo-v2"
 
 
 def _factor(*parts: object) -> Decimal:
@@ -22,6 +23,21 @@ def _money(value: Decimal, factor: Decimal) -> Decimal:
 
 
 def seed_demo_history(session: Session, *, days: int = 7, seed: int = 20260708) -> list[ImportBatch]:
+    stale_batches = list(
+        session.scalars(
+            select(ImportBatch)
+            .where(
+                ImportBatch.is_synthetic.is_(True),
+                ~ImportBatch.source_name.startswith(f"{DEMO_VERSION}:"),
+            )
+            .options(selectinload(ImportBatch.facts))
+        )
+    )
+    for stale_batch in stale_batches:
+        session.delete(stale_batch)
+    if stale_batches:
+        session.flush()
+
     real_batches = list(
         session.scalars(
             select(ImportBatch)
@@ -36,7 +52,7 @@ def seed_demo_history(session: Session, *, days: int = 7, seed: int = 20260708) 
         for source_batch in real_batches:
             target_date = source_batch.snapshot_date - timedelta(days=offset)
             synthetic_hash = sha256(
-                f"demo:{source_batch.source_sha256}:{target_date}:{seed}".encode("utf-8")
+                f"{DEMO_VERSION}:{source_batch.source_sha256}:{target_date}:{seed}".encode("utf-8")
             ).hexdigest()
             existing = session.scalar(
                 select(ImportBatch).where(
@@ -50,17 +66,22 @@ def seed_demo_history(session: Session, *, days: int = 7, seed: int = 20260708) 
                 continue
 
             batch = ImportBatch(
-                source_name=f"demo:{source_batch.source_name}",
+                source_name=f"{DEMO_VERSION}:{source_batch.source_name}",
                 source_sha256=synthetic_hash,
                 snapshot_date=target_date,
                 is_synthetic=True,
-                source_row_count=source_batch.source_row_count,
+                source_row_count=0,
                 status="demo",
             )
             session.add(batch)
             session.flush()
 
             for source_fact in source_batch.facts:
+                if (
+                    source_fact.document_date is not None
+                    and source_fact.document_date > target_date
+                ):
+                    continue
                 factor = _factor(seed, target_date, source_fact.department, source_fact.source_row)
                 debt_total = _money(source_fact.debt_total, factor)
                 sales_amount = _money(source_fact.sales_amount, factor)
@@ -101,6 +122,7 @@ def seed_demo_history(session: Session, *, days: int = 7, seed: int = 20260708) 
                         our_debt=our_debt,
                     )
                 )
+            batch.source_row_count = len(batch.facts)
             generated.append(batch)
 
     session.commit()
