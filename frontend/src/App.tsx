@@ -43,17 +43,22 @@ function Panel({ title, subtitle, children, wide = false }: { title: string; sub
 const tooltipStyle = { border: "1px solid #dce3ee", borderRadius: 7, boxShadow: "0 8px 22px rgba(16,35,72,.1)", fontSize: 12 }
 
 function TrendChart({ data }: { data: TimePoint[] }) {
-  return <div className="chart main-chart"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={data} margin={{ top: 10, right: 20, left: 8, bottom: 4 }}>
+  if (!data.length) return <EmptyState text="Для выбранных фильтров нет данных по динамике" />
+  return <div className="chart main-chart" role="img" aria-label="График динамики: две линии общей и просроченной задолженности, пунктирная линия доли просрочки на правой шкале"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={data} margin={{ top: 10, right: 20, left: 8, bottom: 4 }}>
     <CartesianGrid stroke="#e9eef5" vertical={false} />
     <XAxis dataKey="date" tickFormatter={shortDate} tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} />
     <YAxis yAxisId="money" tickFormatter={axisMoney} tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} width={52} />
     <YAxis yAxisId="ratio" orientation="right" tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} width={38} />
     <Tooltip contentStyle={tooltipStyle} formatter={(value, name) => name === "Доля просрочки" ? `${DECIMAL.format(Number(value))}%` : money(Number(value))} labelFormatter={(label) => longDate(String(label))} />
     <Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} />
-    <Bar yAxisId="money" dataKey="totalDebt" name="Общая ДЗ" fill="#1769e8" radius={[3, 3, 0, 0]} maxBarSize={42} />
-    <Bar yAxisId="money" dataKey="overdue" name="Просроченная" fill="#f04444" radius={[3, 3, 0, 0]} maxBarSize={42} />
-    <Line yAxisId="ratio" dataKey="overdueSharePct" name="Доля просрочки" stroke="#102348" strokeWidth={2.2} dot={{ r: 3, fill: "#fff" }} />
+    <Line yAxisId="money" type="monotone" dataKey="totalDebt" name="Общая ДЗ" stroke="#1769e8" strokeWidth={2.5} dot={{ r: 3, fill: "#fff" }} />
+    <Line yAxisId="money" type="monotone" dataKey="overdue" name="Просроченная" stroke="#f04444" strokeWidth={2.5} dot={{ r: 3, fill: "#fff" }} />
+    <Line yAxisId="ratio" type="monotone" dataKey="overdueSharePct" name="Доля просрочки" stroke="#102348" strokeDasharray="6 5" strokeWidth={2.2} dot={{ r: 3, fill: "#fff" }} />
   </ComposedChart></ResponsiveContainer></div>
+}
+
+function EmptyState({ text }: { text: string }) {
+  return <div className="empty-state"><Database size={21} /><span>{text}</span></div>
 }
 
 function MultiDepartmentChart({ series, metric }: { series: Record<string, TimePoint[]>; metric: "totalDebt" | "overdue" }) {
@@ -80,8 +85,9 @@ function DepartmentTable({ rows }: { rows: Department[] }) {
 }
 
 function TopTable({ rows, mode }: { rows: TopRow[]; mode: "amount" | "days" }) {
-  return <div className="table-wrap top-table"><table><thead><tr><th>№</th><th>Контрагент</th><th>{mode === "days" ? "Документ" : "Общая ДЗ"}</th><th>{mode === "days" ? "Дней" : "Просрочено"}</th></tr></thead><tbody>
-    {rows.map((row, i) => <tr key={`${row.name}-${row.document ?? i}`}><td className="rank">{i + 1}</td><td title={row.name}>{row.name}</td><td>{mode === "days" ? row.document : money(row.totalDebt)}</td><td className={mode === "days" ? "days" : "danger-text"}>{mode === "days" ? row.daysOverdue : money(row.overdue)}</td></tr>)}
+  if (!rows.length) return <EmptyState text="Нет просроченной задолженности" />
+  return <div className="table-wrap top-table"><table><thead><tr><th>№</th><th>Контрагент · Отдел</th>{mode === "amount" ? <><th>Сумма просрочки</th><th>Дней</th></> : <><th>Дней</th><th>Сумма просрочки</th></>}</tr></thead><tbody>
+    {rows.map((row, i) => <tr key={`${row.department}-${row.counterparty}`}><td className="rank">{i + 1}</td><td className="counterparty-cell" title={`${row.counterparty} · ${row.department}`}><strong>{row.counterparty}</strong><small>{row.department}</small></td>{mode === "amount" ? <><td className="danger-text">{money(row.overdueAmount)}</td><td className="days">{row.daysOverdue}</td></> : <><td className="days">{row.daysOverdue}</td><td className="danger-text">{money(row.overdueAmount)}</td></>}</tr>)}
   </tbody></table></div>
 }
 
@@ -99,24 +105,53 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
 
-  useEffect(() => { api.meta().then((value) => { setMeta(value); setDate(value.latestDate) }).catch(() => setError("Не удалось получить список срезов")).finally(() => setLoading(false)) }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    api.meta(controller.signal)
+      .then((value) => { setMeta(value); setDate(value.latestDate) })
+      .catch((requestError) => {
+        if (requestError instanceof DOMException && requestError.name === "AbortError") return
+        setError("Не удалось получить список срезов")
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [])
   useEffect(() => {
     if (!date || !meta) return
+    const controller = new AbortController()
     setLoading(true); setError("")
     const selectedDepartment = department || undefined
     Promise.all([
-      api.summary(date, selectedDepartment), api.timeseries(date, selectedDepartment), api.departments(date),
-      api.top(date, "amount", selectedDepartment), api.top(date, "days", selectedDepartment),
-      ...meta.departments.map((name) => api.timeseries(date, name)),
+      api.summary(date, selectedDepartment, demo, controller.signal),
+      api.timeseries(date, selectedDepartment, demo, controller.signal),
+      api.departments(date, demo, controller.signal),
+      api.top(date, "amount", selectedDepartment, demo, controller.signal),
+      api.top(date, "days", selectedDepartment, demo, controller.signal),
+      ...meta.departments.map((name) => api.timeseries(date, name, demo, controller.signal)),
     ]).then(([nextSummary, nextTrend, nextDepartments, nextTopAmount, nextTopDays, ...series]) => {
+      if (controller.signal.aborted) return
       setSummary(nextSummary as Summary); setTrend(nextTrend as TimePoint[]); setDepartments(nextDepartments as Department[])
       setTopAmount(nextTopAmount as TopRow[]); setTopDays(nextTopDays as TopRow[])
       setDepartmentSeries(Object.fromEntries(meta.departments.map((name, i) => [name, series[i] as TimePoint[]])))
-    }).catch(() => setError("Данные не загрузились. Проверьте, запущен ли backend.")).finally(() => setLoading(false))
-  }, [date, department, meta])
+    }).catch((requestError) => {
+      if (requestError instanceof DOMException && requestError.name === "AbortError") return
+      setError("Данные не загрузились. Проверьте, запущен ли backend.")
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [date, department, demo, meta])
 
-  const visibleTrend = useMemo(() => demo ? trend : trend.filter((point) => point.date === meta?.latestDate), [demo, trend, meta])
-  const visibleSeries = useMemo(() => demo ? departmentSeries : Object.fromEntries(Object.entries(departmentSeries).map(([name, rows]) => [name, rows.filter((row) => row.date === meta?.latestDate)])), [demo, departmentSeries, meta])
+  const dateOptions = useMemo(
+    () => meta?.dates.filter((item) => demo || !item.isSynthetic) ?? [],
+    [demo, meta],
+  )
+
+  function toggleDemo() {
+    const nextDemo = !demo
+    setDemo(nextDemo)
+    if (!nextDemo && meta && meta.dates.find((item) => item.date === date)?.isSynthetic) {
+      setDate(meta.latestRealDate)
+    }
+  }
 
   if (!meta && loading) return <main className="state-page"><Database size={26} /><p>Загрузка данных…</p></main>
   if (error && !summary) return <main className="state-page error"><TriangleAlert size={26} /><p>{error}</p><button onClick={() => location.reload()}>Повторить</button></main>
@@ -124,13 +159,14 @@ export default function App() {
 
   return <div className="app-shell">
     <header className="dashboard-header"><div className="title-block"><div className="source-icon"><Database size={21} /></div><div><h1>Дебиторская задолженность</h1><p>Срез на {longDate(date)} · источник: выгрузки 1С</p></div></div>
-      <div className="controls"><label><span><CalendarDays size={14} /> Дата среза</span><select aria-label="Дата среза" value={date} onChange={(e) => setDate(e.target.value)}>{meta.dates.map((item) => <option key={item} value={item}>{longDate(item)}</option>)}</select></label>
+      <div className="controls"><label><span><CalendarDays size={14} /> Дата среза</span><select aria-label="Дата среза" value={date} onChange={(e) => setDate(e.target.value)}>{dateOptions.map((item) => <option key={item.date} value={item.date}>{longDate(item.date)}{item.isSynthetic ? " · демо" : " · факт"}</option>)}</select></label>
       <label><span><Building2 size={14} /> Подразделение</span><select aria-label="Подразделение" value={department} onChange={(e) => setDepartment(e.target.value)}><option value="">Все отделы</option>{meta.departments.map((name) => <option key={name}>{name}</option>)}</select></label>
-      <button className={`demo-toggle ${demo ? "active" : ""}`} onClick={() => setDemo((value) => !value)} aria-pressed={demo}><History size={15} /><span>{demo ? "Демо-история" : "Только реальные данные"}</span></button></div>
+      <button className={`demo-toggle ${demo ? "active" : ""}`} onClick={toggleDemo} aria-pressed={demo}><History size={15} /><span>{demo ? "Демо-история" : "Только реальные данные"}</span></button></div>
     </header>
 
     {error && <div className="inline-error">{error}</div>}
     <main aria-busy={loading}>
+      {loading && <div className="refresh-state" role="status">Обновляем данные…</div>}
       <section className="kpi-grid">
         <KpiCard title="Общая ДЗ" value={summary.totalDebt} delta={summary.totalDebtDelta} tone="blue" icon={<WalletCards size={20} />} />
         <KpiCard title="Просроченная" value={summary.overdue} delta={summary.overdueDelta} tone="red" icon={<TriangleAlert size={20} />} ratio={summary.overdueSharePct} />
@@ -138,15 +174,15 @@ export default function App() {
         <KpiCard title="Прогноз на 7 дней" value={summary.forecast7Days} delta={summary.forecast7DaysDelta} tone="teal" icon={<TrendingUp size={20} />} />
       </section>
 
-      <Panel title="Динамика задолженности" subtitle={demo ? "Демонстрационная история отмечена и не подменяет фактический срез" : "Показан только фактический срез"} wide><TrendChart data={visibleTrend} /></Panel>
+      <Panel title="Динамика задолженности" subtitle={demo ? "Демонстрационная история отмечена и не подменяет фактический срез" : "Показан только фактический срез"} wide><TrendChart data={trend} /></Panel>
       <div className="two-column">
-        <Panel title="Общая ДЗ по отделам" subtitle="Изменение портфеля по подразделениям"><MultiDepartmentChart series={visibleSeries} metric="totalDebt" /></Panel>
-        <Panel title="Просроченная ДЗ по отделам" subtitle="Динамика проблемной задолженности"><MultiDepartmentChart series={visibleSeries} metric="overdue" /></Panel>
+        <Panel title="Общая ДЗ по отделам" subtitle="Изменение портфеля по подразделениям"><MultiDepartmentChart series={departmentSeries} metric="totalDebt" /></Panel>
+        <Panel title="Просроченная ДЗ по отделам" subtitle="Динамика проблемной задолженности"><MultiDepartmentChart series={departmentSeries} metric="overdue" /></Panel>
       </div>
-      <Panel title="Сравнение отделов на выбранную дату" subtitle="Общая и просроченная задолженность" wide><div className="chart bar-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={departments} margin={{ top: 8, right: 14, left: 8, bottom: 4 }}><CartesianGrid stroke="#e9eef5" vertical={false} /><XAxis dataKey="department" tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} /><YAxis tickFormatter={axisMoney} tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} width={52} /><Tooltip contentStyle={tooltipStyle} formatter={(v) => money(Number(v))} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="totalDebt" name="Общая ДЗ" fill="#1769e8" radius={[3, 3, 0, 0]} /><Bar dataKey="overdue" name="Просроченная" fill="#f04444" radius={[3, 3, 0, 0]}>{departments.map((row) => <Cell key={row.department} fill={row.status === "critical" ? "#f04444" : "#ef6b57"} />)}</Bar></BarChart></ResponsiveContainer></div></Panel>
+      <Panel title="Сравнение отделов на выбранную дату" subtitle="Общая, просроченная и задолженность в подходе 1–5 дней" wide><div className="chart bar-chart" role="img" aria-label="Столбчатая диаграмма: Общая ДЗ, Просроченная, В подходе 1–5 дней"><ResponsiveContainer width="100%" height="100%"><BarChart data={departments} margin={{ top: 8, right: 14, left: 8, bottom: 4 }}><CartesianGrid stroke="#e9eef5" vertical={false} /><XAxis dataKey="department" tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} /><YAxis tickFormatter={axisMoney} tick={{ fontSize: 11, fill: "#61708a" }} axisLine={false} tickLine={false} width={52} /><Tooltip contentStyle={tooltipStyle} formatter={(v) => money(Number(v))} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="totalDebt" name="Общая ДЗ" fill="#1769e8" radius={[3, 3, 0, 0]} /><Bar dataKey="overdue" name="Просроченная" fill="#f04444" radius={[3, 3, 0, 0]}>{departments.map((row) => <Cell key={row.department} fill={row.status === "critical" ? "#f04444" : "#ef6b57"} />)}</Bar><Bar dataKey="due1To5Days" name="В подходе 1–5 дней" fill="#f59e0b" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div></Panel>
       <Panel title="Детализация по подразделениям" subtitle="Статус рассчитан по доле просрочки: до 10% — норма, 10–20% — внимание, от 20% — критично" wide><DepartmentTable rows={departments} /></Panel>
-      <div className="two-column tables-row"><Panel title="Топ-15 по сумме просрочки" subtitle="Агрегация по контрагенту"><TopTable rows={topAmount} mode="amount" /></Panel><Panel title="Топ-15 по сроку просрочки" subtitle="Документы с максимальным числом дней"><TopTable rows={topDays} mode="days" /></Panel></div>
+      <div className="two-column tables-row"><Panel title="Топ-15 по сумме просрочки" subtitle="Агрегация по контрагенту и отделу"><TopTable rows={topAmount} mode="amount" /></Panel><Panel title="Топ-15 по сроку просрочки" subtitle="Контрагенты с максимальным числом дней"><TopTable rows={topDays} mode="days" /></Panel></div>
     </main>
-    <footer><span><Database size={14} /> Данные загружены из БД</span><span>Реальный срез: {longDate(meta.latestDate)}</span>{demo && <span className="demo-label"><History size={14} /> Демо-история включена</span>}</footer>
+    <footer><span><Database size={14} /> Данные загружены из БД</span><span>Реальный срез: {longDate(meta.latestRealDate)}</span>{demo && <span className="demo-label"><History size={14} /> Демо-история включена</span>}</footer>
   </div>
 }

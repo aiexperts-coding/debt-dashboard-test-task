@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
 
 import App from "./App"
@@ -44,7 +44,11 @@ const responses: Record<string, unknown> = {
   })),
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 function mockApi() {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -62,7 +66,7 @@ test("renders every required dashboard block and exact top-table columns", async
 
   expect(screen.getByText("86,85 млн ₽")).toBeInTheDocument()
   expect(screen.getByText("10,64%")).toBeInTheDocument()
-  expect(screen.getAllByText("В подходе 1–5 дней").length).toBeGreaterThanOrEqual(2)
+  expect(screen.getByRole("img", { name: /общая ДЗ.*просроченная.*в подходе 1–5 дней/i })).toBeInTheDocument()
   expect(screen.getByText("Критично")).toBeInTheDocument()
   expect(screen.getAllByText("Сумма просрочки")).toHaveLength(2)
   expect(screen.getAllByText("Дней")).toHaveLength(2)

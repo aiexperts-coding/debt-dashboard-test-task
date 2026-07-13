@@ -1,4 +1,10 @@
-export type Meta = { latestDate: string; dates: string[]; departments: string[] }
+export type DateOption = { date: string; isSynthetic: boolean }
+export type Meta = {
+  latestDate: string
+  latestRealDate: string
+  dates: DateOption[]
+  departments: string[]
+}
 
 export type Summary = {
   snapshotDate: string
@@ -24,4 +30,9 @@ export type Department = {
   forecast7Days: number
   status: "normal" | "warning" | "critical"
 }
-export type TopRow = { name: string; document: string | null; totalDebt: number; overdue: number; daysOverdue: number | null }
+export type TopRow = {
+  department: string
+  counterparty: string
+  overdueAmount: number
+  daysOverdue: number
+}
