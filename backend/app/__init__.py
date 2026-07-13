@@ -1,0 +1,2 @@
+"""Accounts receivable dashboard backend."""
+
