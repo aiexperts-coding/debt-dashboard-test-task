@@ -4,7 +4,7 @@
 flowchart LR
     X["2 XLSX-выгрузки 1С"] --> P["Stack parser: indent + merged cells"]
     P --> R["Reconciliation: 4 контрольные суммы"]
-    R --> DB[("PostgreSQL / NUMERIC(18,2)")]
+    R --> DB[("SQLite / NUMERIC(18,2)")]
     DB --> API["FastAPI aggregation API"]
     API --> UI["React + TypeScript + Recharts"]
     R --> QA["pytest: 946 листовых строк"]

@@ -1,18 +1,10 @@
-.PHONY: install test dev up down
+.PHONY: install test dev
 
 install:
-	python -m pip install -e "backend[dev]"
-	npm --prefix frontend install
+	powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 
 test:
-	python -m pytest backend/tests -q
-	npm --prefix frontend test -- --run
+	powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
 
 dev:
-	docker compose up --build
-
-up:
-	docker compose up --build -d
-
-down:
-	docker compose down
+	powershell -ExecutionPolicy Bypass -File scripts/start.ps1

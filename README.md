@@ -1,28 +1,35 @@
 # Дашборд дебиторской задолженности
 
-Готовое тестовое задание: две иерархические XLSX-выгрузки 1С импортируются в PostgreSQL, сверяются с контрольными итогами и отображаются в интерактивном web-дашборде. Frontend не читает Excel и получает все показатели из БД через FastAPI.
+Веб-дашборд по двум иерархическим XLSX-выгрузкам 1С. Парсер восстанавливает структуру отчётов по отступам, сохраняет документы в реляционную SQLite-БД и сверяет суммы с исходными файлами. Frontend получает показатели только через FastAPI и не читает Excel «на лету».
 
-## Быстрый запуск
+## Быстрый запуск без Docker
 
-Требуется Docker Desktop.
+Нужны Python 3.12+ и Node.js 20+. Из корня проекта выполните:
 
-```bash
-docker compose up --build
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
+
+При первом запуске скрипт автоматически:
+
+1. создаст `.venv` и установит Python/npm-зависимости;
+2. применит Alembic-миграцию к SQLite;
+3. импортирует обе XLSX-выгрузки и создаст явно помеченную demo-историю;
+4. запустит FastAPI и React/Vite.
 
 После запуска:
 
 - dashboard: [http://localhost:5173](http://localhost:5173)
-- API: [http://localhost:8000/docs](http://localhost:8000/docs)
+- API и типизированный OpenAPI: [http://localhost:8000/docs](http://localhost:8000/docs)
 - health-check: [http://localhost:8000/api/health](http://localhost:8000/api/health)
+
+Остановка обоих сервисов: `Ctrl+C` в окне запуска.
 
 ## Скриншоты
 
-![Desktop dashboard](docs/screenshots/dashboard-desktop-overview.png)
+![Desktop dashboard](docs/screenshots/dashboard-desktop-overview.jpg)
 
-Mobile-версия: [docs/screenshots/dashboard-mobile.png](docs/screenshots/dashboard-mobile.png). Сравнение реализации с концепцией: [docs/design/FIDELITY_LEDGER.md](docs/design/FIDELITY_LEDGER.md).
-
-Первый запуск применяет Alembic-миграцию, идемпотентно импортирует оба файла и создаёт явно маркированную demo-историю. Остановка: `docker compose down`. Полный сброс локальной БД: `docker compose down -v`.
+Mobile-версия: [docs/screenshots/dashboard-mobile.jpg](docs/screenshots/dashboard-mobile.jpg). Решения по визуальной системе: [docs/design/DESIGN_SYSTEM.md](docs/design/DESIGN_SYSTEM.md).
 
 ## Контрольные результаты реального среза 08.07.2026
 
@@ -40,81 +47,88 @@ Mobile-версия: [docs/screenshots/dashboard-mobile.png](docs/screenshots/da
 ## Что реализовано
 
 - parser дерева переменной глубины по `indent` и merged cells;
+- реляционная схема со `snapshot_date`, источником, SHA-256 и признаком `is_synthetic`;
 - точные денежные расчёты через `Decimal` / `NUMERIC(18,2)`;
-- PostgreSQL, Alembic и идемпотентный импорт по SHA-256;
-- ежедневные снимки через `snapshot_date`;
-- семь детерминированных demo-срезов с `is_synthetic = true`;
-- четыре KPI и дельты к ближайшему предыдущему срезу;
-- общий график ДЗ/просрочки/доли, две динамики по отделам и сравнение на дату;
-- детализация подразделений со статусами и итоговой строкой;
-- Top‑15 по сумме и по дням просрочки;
-- фильтры даты и подразделения, явный переключатель demo-истории;
-- loading/error states, адаптивная вёрстка, desktop/mobile QA;
-- backend tests, frontend component test, production build и Docker Compose.
+- SQLite и Alembic, идемпотентный импорт двух исходных файлов;
+- семь детерминированных demo-срезов без документов, которые ещё не существовали на дату среза;
+- четыре KPI и дельты к ближайшему предыдущему доступному срезу;
+- обязательный график: две линии ДЗ + пунктир доли просрочки на второй оси;
+- две мультилинейные динамики по отделам;
+- сравнение отделов по общей, просроченной и ожидаемой в 1–5 дней ДЗ;
+- детализация по отделам со статусами и итоговой строкой;
+- два Top-15, агрегированные по паре «отдел + контрагент»;
+- фильтры даты/подразделения и честное переключение demo/real на уровне API;
+- отмена устаревших запросов, loading/error/empty states, адаптивная вёрстка;
+- типизированные Pydantic-контракты и групповые SQL-агрегации без N+1.
 
 ## Формулы
 
 - `Общая ДЗ = SUM(debt_total)`
 - `Просроченная = SUM(overdue_amount)`
-- `Доля = Просроченная / Общая ДЗ × 100%`
-- `1–5 дней = SUM(debt_total)`, где `snapshot_date < planned_due_date <= snapshot_date + 5`
-- `7 дней = SUM(debt_total)`, где `snapshot_date < planned_due_date <= snapshot_date + 7`
-- Дельта сравнивается с ближайшим предыдущим доступным срезом.
+- `% просрочки = Просроченная / Общая ДЗ × 100%`
+- `В подходе 1–5 дней = SUM(debt_total)`, где `snapshot_date < planned_due_date <= snapshot_date + 5`
+- `Прогноз 7 дней = SUM(debt_total)`, где `snapshot_date < planned_due_date <= snapshot_date + 7`
 
 Статусы: `<10%` — норма, `10–<20%` — внимание, `>=20%` — критично.
 
 ## Архитектура
 
 ```text
-XLSX 1С → parser + reconciliation → PostgreSQL → FastAPI → React dashboard
+XLSX 1С → parser + reconciliation → SQLite → FastAPI → React dashboard
                          └────────→ automated tests
 ```
 
-Подробности: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Использование AI и ключевые запросы: [docs/AI_USAGE.md](docs/AI_USAGE.md). Система дизайна: [docs/design/DESIGN_SYSTEM.md](docs/design/DESIGN_SYSTEM.md).
+XLSX используется только как входной формат. После импорта все KPI, графики и таблицы строятся SQL-запросами из БД. Подробнее: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Локальная разработка без Docker
+Описание применения AI-агентов и ключевых запросов: [docs/AI_USAGE.md](docs/AI_USAGE.md).
 
-Backend (Python 3.12):
+## Раздельная установка и запуск
+
+Установка/миграция/импорт:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e "backend[dev]"
-$env:DATABASE_URL="sqlite+pysqlite:///./backend/debt_dashboard.db"
-.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
-$env:DATA_DIR="data/input"
-.\.venv\Scripts\python.exe -m app.bootstrap
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+```
+
+Backend:
+
+```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
 ```
 
 Frontend в другом окне:
 
 ```powershell
-npm --prefix frontend install
 npm --prefix frontend run dev
 ```
 
+Конфигурация по умолчанию не требует `.env`. При необходимости значения можно переопределить по примеру [.env.example](.env.example).
+
 ## Проверка
 
+Полный набор одной командой:
+
 ```powershell
-.\.venv\Scripts\python.exe -m pytest backend/tests -q
-npm --prefix frontend test -- --run
-npm --prefix frontend run build
-docker compose config
+powershell -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
+
+Он запускает:
+
+- `26` backend-тестов;
+- `2` frontend component/integration-теста;
+- TypeScript-проверку и production build.
 
 ## Структура
 
 ```text
 backend/            FastAPI, parser, SQLAlchemy, Alembic, tests
-frontend/           React, TypeScript, Recharts, component test
+frontend/           React, TypeScript, Recharts, Vitest
 data/input/         исходные XLSX под безопасными ASCII-именами
+scripts/            setup, start и полная проверка для Windows
 docs/               архитектура, AI usage, дизайн, скриншоты
-docker-compose.yml  PostgreSQL + backend + nginx frontend
 ```
 
 ## Как добавить следующий ежедневный срез
-
-Положить новую выгрузку в доступный каталог и выполнить:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.importer.cli path\to\new-report.xlsx

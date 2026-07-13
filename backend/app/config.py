@@ -1,12 +1,16 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
 class Settings(BaseSettings):
-    database_url: str = "sqlite+pysqlite:///./debt_dashboard.db"
+    database_url: str = f"sqlite+pysqlite:///{(PROJECT_ROOT / 'backend' / 'debt_dashboard.db').as_posix()}"
     cors_origins: str = "http://localhost:5173"
-    data_dir: str = "../data/input"
+    data_dir: str = str(PROJECT_ROOT / "data" / "input")
     seed_demo_history: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
