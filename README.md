@@ -80,7 +80,7 @@ XLSX 1С → parser + reconciliation → SQLite → FastAPI → React dashboard
 
 XLSX используется только как входной формат. После импорта все KPI, графики и таблицы строятся SQL-запросами из БД. Подробнее: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Описание применения AI-агентов и ключевых запросов: [docs/AI_USAGE.md](docs/AI_USAGE.md).
+Описание применения AI-агентов и ключевых запросов: [docs/AI_USAGE.md](docs/AI_USAGE.md). Финальные результаты тестов, browser QA и известные ограничения: [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## Раздельная установка и запуск
 
