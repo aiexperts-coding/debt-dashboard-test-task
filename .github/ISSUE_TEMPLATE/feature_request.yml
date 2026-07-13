@@ -1,0 +1,43 @@
+name: Предложение по развитию
+description: Предложить улучшение за пределами обязательного тестового задания.
+title: "[Улучшение]: "
+labels: ["тип: улучшение"]
+body:
+  - type: textarea
+    id: value
+    attributes:
+      label: Пользовательская ценность
+      description: Какую задачу или риск решает улучшение?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Опишите желаемое поведение без привязки к случайной реализации.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Критерии приёмки
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Область
+      options:
+        - Данные и импорт
+        - Backend и API
+        - Frontend и UX
+        - Тестирование и инфраструктура
+        - Документация
+    validations:
+      required: true

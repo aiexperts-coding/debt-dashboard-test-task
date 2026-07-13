@@ -1,0 +1,50 @@
+name: Сообщение об ошибке
+description: Зафиксировать воспроизводимый дефект в данных, API или интерфейсе.
+title: "[Ошибка]: "
+labels: ["тип: ошибка"]
+body:
+  - type: markdown
+    attributes:
+      value: Спасибо за точное описание. Не добавляйте в issue персональные данные или секреты.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Что произошло
+      description: Опишите наблюдаемое поведение и ожидаемый результат.
+      placeholder: При выборе даты... Ожидалось..., фактически...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Запустить проект...
+        2. Выбрать...
+        3. Увидеть...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Окружение
+      placeholder: Windows 11, Python 3.12, Node.js 24, Chrome
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Логи или скриншоты
+      description: Приложите только безопасные фрагменты без токенов и персональных данных.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Самопроверка
+      options:
+        - label: Я проверил, что проблема воспроизводится на актуальной ветке main.
+          required: true

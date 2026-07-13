@@ -1,5 +1,7 @@
 # Дашборд дебиторской задолженности
 
+[![Проверка проекта](https://github.com/aiexperts-coding/debt-dashboard-test-task/actions/workflows/ci.yml/badge.svg)](https://github.com/aiexperts-coding/debt-dashboard-test-task/actions/workflows/ci.yml)
+
 Веб-дашборд по двум иерархическим XLSX-выгрузкам 1С. Парсер восстанавливает структуру отчётов по отступам, сохраняет документы в реляционную SQLite-БД и сверяет суммы с исходными файлами. Frontend получает показатели только через FastAPI и не читает Excel «на лету».
 
 ## Быстрый запуск без Docker
