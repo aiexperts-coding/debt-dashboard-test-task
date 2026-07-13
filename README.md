@@ -16,6 +16,12 @@ docker compose up --build
 - API: [http://localhost:8000/docs](http://localhost:8000/docs)
 - health-check: [http://localhost:8000/api/health](http://localhost:8000/api/health)
 
+## Скриншоты
+
+![Desktop dashboard](docs/screenshots/dashboard-desktop-overview.png)
+
+Mobile-версия: [docs/screenshots/dashboard-mobile.png](docs/screenshots/dashboard-mobile.png). Сравнение реализации с концепцией: [docs/design/FIDELITY_LEDGER.md](docs/design/FIDELITY_LEDGER.md).
+
 Первый запуск применяет Alembic-миграцию, идемпотентно импортирует оба файла и создаёт явно маркированную demo-историю. Остановка: `docker compose down`. Полный сброс локальной БД: `docker compose down -v`.
 
 ## Контрольные результаты реального среза 08.07.2026
